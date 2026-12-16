@@ -52,11 +52,11 @@ function validateAmount(amount) {
   return parsedAmount;
 }
 
-trnxSchema.statics.adminCreateTransaction = async function (userId, trnxData) {
+trnxSchema.statics.adminCreateTransaction = async function (trnxData) {
   const User = require("./User");
   const Wallet = require("./Wallet");
 
-  const { dateCreated, amount, type, walletId } = trnxData;
+  const { dateCreated, amount, type, walletId, userId } = trnxData;
 
   const parsedAmount = validateAmount(amount);
 
@@ -326,7 +326,11 @@ trnxSchema.statics.adminApproveTransaction = async function (trnxId, action) {
 };
 
 trnxSchema.statics.getUserTrnxs = async function (userId) {
-  return this.find({ userId }).sort({ createdAt: -1 });
+  return this.find({ userId }).sort({ dateCreated: -1 });
+};
+
+trnxSchema.statics.getAlltrnxs = async function () {
+  return this.find().sort({ createdAt: -1 });
 };
 
 const Transaction = mongoose.model("Transaction", trnxSchema);

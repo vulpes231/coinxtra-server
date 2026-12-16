@@ -1,7 +1,7 @@
 const express = require("express");
-const { getUserWalletInfo, updateWallet } = require("./walletHandler");
+const { getUserWalletInfo } = require("./walletHandler");
 
 const router = express.Router();
-router.route("/").get(getUserWalletInfo).put(updateWallet);
+router.route("/").get(getUserWalletInfo);
 
 module.exports = router;

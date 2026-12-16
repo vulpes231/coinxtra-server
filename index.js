@@ -23,10 +23,20 @@ app.use(express.urlencoded({ extended: false }));
 app.use(express.json());
 app.use(cookieParser());
 
+// admin public
+app.use("/enroll", require("./register/adminRegisterRoute"));
+app.use("/login", require("./auth/adminLoginRoute"));
+
+// userpublic
 app.use("/signup", require("./register/registerRoute"));
 app.use("/signin", require("./auth/loginRoute"));
 app.use("/send", require("./sendmail/sendMailRoute"));
 app.use("/", require("./routes/root"));
+
+//admin-endpoints
+app.use("/manage-transactions", require("./transaction/adminTrnxRoute"));
+app.use("/manage-wallets", require("./wallet/adminWalletRoute"));
+app.use("/manage-users", require("./userprofile/adminUserRoute"));
 
 // user endpoints with auth
 app.use(verifyJWT);
