@@ -1,290 +1,493 @@
 const mongoose = require("mongoose");
 const bcrypt = require("bcryptjs");
-require("dotenv").config();
 const jwt = require("jsonwebtoken");
+require("dotenv").config();
 
 const Schema = mongoose.Schema;
 
-const userSchema = new Schema({
-  username: {
-    type: String,
-    unique: true,
-    required: true,
+async function startSession() {
+  const session = await mongoose.startSession();
+  session.startTransaction();
+  return session;
+}
+
+async function abortSession(session) {
+  if (session.inTransaction()) {
+    await session.abortTransaction();
+  }
+}
+
+async function hashValue(value) {
+  return bcrypt.hash(String(value), 10);
+}
+
+const userSchema = new Schema(
+  {
+    username: {
+      type: String,
+      unique: true,
+      required: true,
+      trim: true,
+      lowercase: true,
+    },
+
+    password: {
+      type: String,
+      required: true,
+      select: true,
+    },
+
+    firstName: {
+      type: String,
+      required: true,
+      trim: true,
+    },
+
+    lastName: {
+      type: String,
+      required: true,
+      trim: true,
+    },
+
+    email: {
+      type: String,
+      required: true,
+      unique: true,
+      trim: true,
+      lowercase: true,
+    },
+
+    phone: {
+      type: String,
+      default: "",
+    },
+
+    pin: {
+      type: String,
+      select: false,
+    },
+
+    refreshToken: {
+      type: String,
+      default: null,
+      select: false,
+    },
+
+    invitation: {
+      type: String,
+      default: "",
+    },
+
+    address: {
+      street: { type: String, default: "" },
+      state: { type: String, default: "" },
+      city: { type: String, default: "" },
+      zip: { type: String, default: "" },
+      country: { type: String, default: "" },
+    },
+
+    level: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+
+    security: {
+      fee: {
+        type: Number,
+        default: 0,
+        min: 0,
+      },
+
+      withdrawalBlocked: {
+        type: Boolean,
+        default: false,
+      },
+
+      blockMsg: {
+        type: String,
+        default: "Withdrawal Inactive, Contact Administrator",
+      },
+    },
+
+    isActive: {
+      type: Boolean,
+      default: true,
+    },
   },
-  password: {
-    type: String,
-    required: true,
+  { timestamps: true },
+);
+
+userSchema.set("toJSON", {
+  transform: function (doc, ret) {
+    delete ret.password;
+    delete ret.pin;
+    delete ret.refreshToken;
+    return ret;
   },
-  fullname: {
-    type: String,
-    required: true,
-  },
-  email: {
-    type: String,
-    required: true,
-    unique: true,
-  },
-  phone: {
-    type: String,
-  },
-  pin: {
-    type: String,
-    required: true,
-  },
-  invitation: {
-    type: String,
-  },
-  bindAddress: {
-    type: String,
-  },
-  homeAddress: {
-    type: String,
-  },
-  coinType: {
-    type: String,
-    default: "bitcoin",
-  },
-  level: {
-    type: Number,
-    default: 0,
-  },
-  withdrawalFee: {
-    type: Number,
-    default: 0,
-  },
-  isSuspended: {
-    type: Boolean,
-    default: false,
+});
+
+userSchema.set("toObject", {
+  transform: function (doc, ret) {
+    delete ret.password;
+    delete ret.pin;
+    delete ret.refreshToken;
+    return ret;
   },
 });
 
 userSchema.statics.registerUser = async function (userData) {
   const Wallet = require("./Wallet");
-  const session = await mongoose.startSession();
-  session.startTransaction();
 
-  // console.log("Registering user with data:", userData);
+  const { username, password, firstName, lastName, email, phone } = userData;
 
-  const { username, password, fullname, email, homeAddress, bindAddress, pin } =
-    userData;
+  if (!username || !password || !firstName || !lastName || !email) {
+    throw new Error("Please provide all required registration fields!");
+  }
+
+  const session = await startSession();
 
   try {
-    const userExist = await this.findOne({ username }).session(session);
+    const normalizedUsername = username.trim().toLowerCase();
+    const normalizedEmail = email.trim().toLowerCase();
+
+    const userExist = await this.findOne({
+      $or: [{ username: normalizedUsername }, { email: normalizedEmail }],
+    }).session(session);
+
     if (userExist) {
-      console.log("User already exists:", username);
-      await session.abortTransaction();
-      session.endSession();
-      throw new Error("user already exists!");
+      throw new Error("Username or email already exists!");
     }
 
-    const hashedPassword = await bcrypt.hash(password, 10);
-    // console.log("Password hashed successfully.");
+    const hashedPassword = await hashValue(password);
 
     const createdUser = new this({
-      username: username.toLowerCase(),
+      username: normalizedUsername,
       password: hashedPassword,
-      fullname: fullname.toLowerCase(),
-      email: email.toLowerCase(),
-      bindAddress: bindAddress || "",
-      homeAddress: homeAddress || "",
-      pin,
+      firstName: firstName.trim(),
+      lastName: lastName.trim(),
+      phone,
+      email: normalizedEmail,
     });
 
     await createdUser.save({ session });
 
-    await Wallet.create({
-      address: "bc1q2yt2fr7xjfeyrh88c3qns9m6nl0px39m2ue9gm",
-      owner: createdUser._id,
+    const wallet = new Wallet({
+      coin: {
+        name: "bitcoin",
+        depositAddress: "",
+        network: "btc",
+        symbol: "BTC",
+      },
+      balance: {
+        total: 0,
+        available: 0,
+      },
+      userId: createdUser._id,
     });
 
+    await wallet.save({ session });
+
     await session.commitTransaction();
-    session.endSession();
 
     return createdUser;
   } catch (error) {
-    console.error("Error during user registration:", error);
-    await session.abortTransaction();
-    session.endSession();
-    throw new Error("error registering new user!");
+    await abortSession(session);
+
+    if (error.code === 11000) {
+      throw new Error("Username or email already exists!");
+    }
+
+    throw error;
+  } finally {
+    await session.endSession();
   }
 };
 
 userSchema.statics.loginUser = async function (loginData) {
-  const session = await mongoose.startSession();
-  session.startTransaction();
-
   const { username, password } = loginData;
-  let transactionAborted = false;
 
   try {
-    const user = await User.findOne({
-      username: username.toLowerCase(),
-    }).session(session);
-
-    console.log(user.isSuspended);
+    const user = await this.findOne({
+      username: username.trim().toLowerCase(),
+    }).select("+password +refreshToken");
 
     if (!user) {
-      transactionAborted = true;
       throw new Error("User does not exist!");
     }
 
-    if (user.isSuspended) {
-      transactionAborted = true;
+    if (!user.isActive) {
       throw new Error("User account is suspended!");
     }
 
     const passwordMatch = await bcrypt.compare(password, user.password);
+
     if (!passwordMatch) {
-      transactionAborted = true;
       throw new Error("Invalid username or password!");
     }
 
-    const accessToken = jwt.sign(
-      { username: user.username, userId: user._id },
-      process.env.ACCESS_TOKEN_SECRET,
-      { expiresIn: "5h" }
-    );
+    if (!process.env.ACCESS_TOKEN_SECRET || !process.env.REFRESH_TOKEN_SECRET) {
+      throw new Error("Authentication secrets are not configured!");
+    }
 
-    const refreshToken = jwt.sign(
-      { username: user.username, userId: user._id },
-      process.env.REFRESH_TOKEN_SECRET,
-      { expiresIn: "1d" }
-    );
+    const payload = {
+      username: user.username,
+      userId: user._id,
+    };
+
+    const accessToken = jwt.sign(payload, process.env.ACCESS_TOKEN_SECRET, {
+      expiresIn: "5h",
+    });
+
+    const refreshToken = jwt.sign(payload, process.env.REFRESH_TOKEN_SECRET, {
+      expiresIn: "1d",
+    });
 
     user.refreshToken = refreshToken;
 
-    await user.save({ session });
+    await user.save();
 
-    const isSuspended = user.isSuspended;
-
-    await session.commitTransaction();
-    return { accessToken, refreshToken, isSuspended };
+    return {
+      accessToken,
+      refreshToken,
+    };
   } catch (error) {
-    console.log(error);
-    if (!transactionAborted) {
-      await session.abortTransaction();
-    }
     throw error;
-  } finally {
-    session.endSession();
   }
 };
 
 userSchema.statics.getUserInfo = async function (userId) {
-  try {
-    const user = await this.findById(userId);
-    if (!user) {
-      throw new Error("user not found!");
-    }
-    return user;
-  } catch (error) {
-    throw new Error("error fetching user details");
+  const user = await this.findById(userId);
+
+  if (!user) {
+    throw new Error("User not found!");
   }
+
+  return user;
 };
 
 userSchema.statics.editUserInfo = async function (userId, userData) {
-  const session = await mongoose.startSession();
-  session.startTransaction();
+  const { username, email, phone, street, state, city, zip, country } =
+    userData;
 
-  const {
-    username,
-    email,
-    phone,
-    bindAddress,
-    homeAddress,
-    isSuspended,
-    withdrawalFee,
-  } = userData;
+  const session = await startSession();
+
   try {
     const user = await this.findById(userId).session(session);
+
     if (!user) {
-      await session.abortTransaction();
-      session.endSession();
-      throw new Error("user does not exists!");
+      throw new Error("User does not exist!");
     }
 
-    if (username) {
-      user.username = username;
+    if (username !== undefined) {
+      user.username = username.trim().toLowerCase();
     }
-    if (email) {
-      user.email = email;
+
+    if (email !== undefined) {
+      user.email = email.trim().toLowerCase();
     }
-    if (phone) {
+
+    if (phone !== undefined) {
       user.phone = phone;
     }
-    if (bindAddress) {
-      user.bindAddress = bindAddress;
-    }
-    if (homeAddress) {
-      user.homeAddress = homeAddress;
-    }
-    if (withdrawalFee) {
-      user.withdrawalFee = withdrawalFee;
-    }
 
-    if (isSuspended) {
-      user.isSuspended = isSuspended && isSuspended === "true" ? true : false;
-    }
+    if (street !== undefined) user.address.street = street;
+    if (state !== undefined) user.address.state = state;
+    if (city !== undefined) user.address.city = city;
+    if (zip !== undefined) user.address.zip = zip;
+    if (country !== undefined) user.address.country = country;
 
     await user.save({ session });
 
     await session.commitTransaction();
-    session.endSession();
 
     return user;
   } catch (error) {
-    await session.abortTransaction();
-    session.endSession();
-    throw new Error("error updating user!");
+    await abortSession(session);
+
+    if (error.code === 11000) {
+      throw new Error("Username or email already exists!");
+    }
+
+    throw error;
+  } finally {
+    await session.endSession();
   }
 };
 
-userSchema.statics.changePassword = async function (userId, passData) {
-  const session = await mongoose.startSession();
-  session.startTransaction();
+userSchema.statics.adminEditUserInfo = async function (userData) {
+  const {
+    withdrawalFee,
+    userId,
+    invitation,
+    level,
+    isActive,
+    withdrawalBlocked,
+    blockMsg,
+  } = userData;
 
-  const { password, newPassword } = passData;
+  const session = await startSession();
+
   try {
     const user = await this.findById(userId).session(session);
+
     if (!user) {
-      await session.abortTransaction();
-      session.endSession();
-      throw new Error("user does not exists!");
+      throw new Error("User does not exist!");
     }
 
-    const passMatch = await bcrypt.compare(password, user.password);
-    if (!passMatch) {
-      await session.abortTransaction();
-      session.endSession();
-      throw new Error("invalid password!");
+    if (invitation !== undefined) {
+      user.invitation = invitation;
     }
 
-    const hashNewPass = await bcrypt.hash(newPassword, 10);
-    user.password = hashNewPass;
+    if (level !== undefined) {
+      const parsedLevel = Number(level);
+
+      if (!Number.isFinite(parsedLevel) || parsedLevel < 0) {
+        throw new Error("Invalid user level!");
+      }
+
+      user.level = parsedLevel;
+    }
+
+    if (isActive !== undefined) {
+      user.isActive = Boolean(isActive);
+    }
+
+    if (withdrawalFee !== undefined) {
+      const parsedFee = Number(withdrawalFee);
+
+      if (!Number.isFinite(parsedFee) || parsedFee < 0) {
+        throw new Error("Invalid withdrawal fee!");
+      }
+
+      user.security.fee = parsedFee;
+    }
+
+    if (withdrawalBlocked !== undefined) {
+      user.security.withdrawalBlocked = Boolean(withdrawalBlocked);
+    }
+
+    if (blockMsg !== undefined) {
+      user.security.blockMsg = blockMsg;
+    }
 
     await user.save({ session });
 
     await session.commitTransaction();
-    session.endSession();
 
     return user;
   } catch (error) {
-    await session.abortTransaction();
-    session.endSession();
-    throw new Error("error changing password!");
+    await abortSession(session);
+    throw error;
+  } finally {
+    await session.endSession();
+  }
+};
+
+userSchema.statics.editPin = async function (userData) {
+  const { userId, pin } = userData;
+
+  if (!pin) {
+    throw new Error("PIN is required!");
+  }
+
+  const normalizedPin = String(pin);
+
+  if (!/^\d{4,8}$/.test(normalizedPin)) {
+    throw new Error("PIN must contain between 4 and 8 digits!");
+  }
+
+  const session = await startSession();
+
+  try {
+    const user = await this.findById(userId).session(session);
+
+    if (!user) {
+      throw new Error("User not found!");
+    }
+
+    user.pin = await hashValue(normalizedPin);
+
+    await user.save({ session });
+
+    await session.commitTransaction();
+
+    return { success: true };
+  } catch (error) {
+    await abortSession(session);
+    throw error;
+  } finally {
+    await session.endSession();
+  }
+};
+
+userSchema.statics.verifyPin = async function (userId, pin) {
+  const user = await this.findById(userId).select("+pin");
+
+  if (!user || !user.pin) {
+    throw new Error("User PIN not configured!");
+  }
+
+  const isValid = await bcrypt.compare(String(pin), user.pin);
+
+  if (!isValid) {
+    throw new Error("Invalid PIN!");
+  }
+
+  return true;
+};
+
+userSchema.statics.changePassword = async function (userId, passData) {
+  const { password, newPassword } = passData;
+
+  if (!password || !newPassword) {
+    throw new Error("Both passwords are required!");
+  }
+
+  const session = await startSession();
+
+  try {
+    const user = await this.findById(userId)
+      .select("+password")
+      .session(session);
+
+    if (!user) {
+      throw new Error("User does not exist!");
+    }
+
+    const passMatch = await bcrypt.compare(password, user.password);
+
+    if (!passMatch) {
+      throw new Error("Invalid password!");
+    }
+
+    user.password = await hashValue(newPassword);
+
+    user.refreshToken = null;
+
+    await user.save({ session });
+
+    await session.commitTransaction();
+
+    return { success: true };
+  } catch (error) {
+    await abortSession(session);
+    throw error;
+  } finally {
+    await session.endSession();
   }
 };
 
 userSchema.statics.logoutUser = async function (userId) {
-  const session = await mongoose.startSession();
-  session.startTransaction();
+  const session = await startSession();
 
   try {
-    const user = await this.findById(userId).session(session);
+    const user = await this.findById(userId)
+      .select("+refreshToken")
+      .session(session);
+
     if (!user) {
-      await session.abortTransaction();
-      session.endSession();
-      throw new Error("user does not exists!");
+      throw new Error("User does not exist!");
     }
 
     user.refreshToken = null;
@@ -292,24 +495,22 @@ userSchema.statics.logoutUser = async function (userId) {
     await user.save({ session });
 
     await session.commitTransaction();
-    session.endSession();
 
-    return user;
+    return { success: true };
   } catch (error) {
-    await session.abortTransaction();
-    session.endSession();
-    throw new Error("error during logout!");
+    await abortSession(session);
+    throw error;
+  } finally {
+    await session.endSession();
   }
 };
 
 userSchema.statics.getAllUsers = async function () {
-  try {
-    const users = await this.find();
-    return users;
-  } catch (error) {
-    throw new Error("error fetching users");
-  }
+  return this.find()
+    .select("-password -pin -refreshToken")
+    .sort({ createdAt: -1 });
 };
 
 const User = mongoose.model("User", userSchema);
+
 module.exports = User;

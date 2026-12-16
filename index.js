@@ -8,6 +8,9 @@ require("dotenv").config();
 const cors = require("cors");
 const { verifyJWT } = require("./middlewares/verifyJWT");
 
+const { setServers } = require("node:dns");
+setServers(["1.1.1.1"]);
+
 const app = express();
 
 connectDB();
@@ -36,6 +39,6 @@ app.use(errorLogger);
 
 mongoose.connection.once("connected", () => {
   app.listen(PORT, () =>
-    console.log(`Server started on http://localhost:${PORT}`)
+    console.log(`Server started on http://localhost:${PORT}`),
   );
 });

@@ -2,9 +2,8 @@ const Transaction = require("../models/Transaction");
 
 const createNewTrnx = async (req, res) => {
   const userId = req.userId;
-  const { coinType, createdAt, amount, transactionType, status } = req.body;
   try {
-    const trnxData = { coinType, createdAt, amount, transactionType, status };
+    const trnxData = req.body;
     const trnx = await Transaction.createTransaction(userId, trnxData);
     res.status(201).json({ message: "transaction created" });
   } catch (error) {
@@ -15,9 +14,8 @@ const createNewTrnx = async (req, res) => {
 
 const depositFunds = async (req, res) => {
   const userId = req.userId;
-  const { coinType, amount } = req.body;
   try {
-    const trnxData = { coinType, amount };
+    const trnxData = req.body;
     const trnx = await Transaction.deposit(userId, trnxData);
     res.status(200).json({ message: "deposit pending" });
   } catch (error) {
@@ -28,9 +26,8 @@ const depositFunds = async (req, res) => {
 
 const withdrawFunds = async (req, res) => {
   const userId = req.userId;
-  const { coinType, amount, walletaddress, pin } = req.body;
   try {
-    const trnxData = { coinType, amount, walletaddress, pin };
+    const trnxData = req.body;
     const trnx = await Transaction.withdraw(userId, trnxData);
     res.status(201).json({ message: "withdrawal pending" });
   } catch (error) {
@@ -52,7 +49,6 @@ const getUserTransactions = async (req, res) => {
 
 const markTrnxPaid = async (req, res) => {
   const { trnxId } = req.body;
-  // const userId = req.userId;
   try {
     const trnx = await Transaction.markPaid(trnxId);
     console.log(trnx);

@@ -1,30 +1,17 @@
 const User = require("../models/User");
 
 const signupUser = async (req, res) => {
-  const {
-    username,
-    password,
-    fullname,
-    email,
-    phone,
-    address,
-    pin,
-    walletAddress,
-    invitation,
-  } = req.body;
-  if (!username || !password || !email || !fullname || !pin)
+  const { username, password, firstName, lastName, email, phone } = req.body;
+  if (!username || !password || !email || !firstName || !lastName)
     return res.status(400).json({ message: "incomplete user data!" });
   try {
     const userData = {
       username,
       password,
-      fullname,
+      firstName,
+      lastName,
       email,
-      phone: phone || "",
-      homeAddress: address || "",
-      pin,
-      bindAddress: walletAddress || "",
-      invitation: invitation || "",
+      phone,
     };
 
     await User.registerUser(userData);

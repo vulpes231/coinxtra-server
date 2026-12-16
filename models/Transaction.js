@@ -2,75 +2,126 @@ const mongoose = require("mongoose");
 
 const Schema = mongoose.Schema;
 
-const trnxSchema = new Schema({
-  transactionType: {
-    type: [String],
-    enum: ["deposit", "withdrawal", "transfer", "upgrade"],
+const trnxSchema = new Schema(
+  {
+    type: {
+      type: String,
+      enum: ["deposit", "withdrawal", "transfer", "upgrade"],
+      required: true,
+    },
+    amount: {
+      type: Number,
+      required: true,
+      min: [0.01, "Transaction amount must be greater than zero"],
+    },
+    userId: {
+      type: Schema.Types.ObjectId,
+      ref: "User",
+      required: true,
+    },
+    walletInfo: {
+      symbol: { type: String, required: true },
+      address: { type: String },
+      network: { type: String },
+    },
+    walletId: {
+      type: Schema.Types.ObjectId,
+      ref: "Wallet",
+      required: true,
+    },
+    dateCreated: {
+      type: Date,
+      default: Date.now,
+    },
+    status: {
+      type: String,
+      enum: ["completed", "pending", "failed", "processing"],
+      default: "pending",
+    },
   },
-  amount: {
-    type: Number,
-  },
-  createdBy: {
-    type: Schema.Types.ObjectId,
-    ref: "User",
-  },
-  coinType: {
-    type: String,
-  },
-  walletAddress: {
-    type: String,
-  },
-  createdAt: {
-    type: String,
-  },
-  status: {
-    type: [String],
-    enum: ["completed", "pending", "failed", "processing"],
-  },
-});
+  { timestamps: true },
+);
 
-trnxSchema.statics.createTransaction = async function (userId, trnxData) {
+function validateAmount(amount) {
+  const parsedAmount = Number(amount);
+
+  if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+    throw new Error("Invalid transaction amount!");
+  }
+
+  return parsedAmount;
+}
+
+trnxSchema.statics.adminCreateTransaction = async function (userId, trnxData) {
   const User = require("./User");
   const Wallet = require("./Wallet");
-  const { coinType, createdAt, amount, transactionType, status } = trnxData;
+
+  const { dateCreated, amount, type, walletId } = trnxData;
+
+  const parsedAmount = validateAmount(amount);
+
+  if (!["deposit", "withdrawal"].includes(type)) {
+    throw new Error("Unsupported transaction type!");
+  }
 
   const session = await mongoose.startSession();
-  session.startTransaction();
+
   try {
+    session.startTransaction();
+
     const user = await User.findById(userId).session(session);
+
     if (!user) {
-      await session.abortTransaction();
-      await session.endSession();
       throw new Error("User not found!");
     }
 
-    const userWallet = await Wallet.findOne({ owner: user._id }).session(
-      session
-    );
-    if (!userWallet) {
-      await session.abortTransaction();
-      await session.endSession();
+    const wallet = await Wallet.findOne({
+      userId: user._id,
+      _id: walletId,
+    }).session(session);
+
+    if (!wallet) {
       throw new Error("User wallet not found!");
     }
-    const parsedAmount = parseFloat(amount);
-    userWallet.balance += parsedAmount;
 
-    await userWallet.save({ session });
+    if (type === "deposit") {
+      wallet.balance.total += parsedAmount;
+      wallet.balance.available += parsedAmount;
+    } else {
+      if (wallet.balance.available < parsedAmount) {
+        throw new Error("Insufficient Balance!");
+      }
+
+      wallet.balance.total -= parsedAmount;
+      wallet.balance.available -= parsedAmount;
+    }
+
+    await wallet.save({ session });
 
     const newTransaction = new this({
-      coinType,
-      createdAt,
-      amount,
-      transactionType,
-      createdBy: user._id,
-      status,
+      walletId: wallet._id,
+      walletInfo: {
+        symbol: wallet.coin.symbol,
+        address: wallet.coin.depositAddress,
+        network: wallet.coin.network,
+      },
+      dateCreated: dateCreated || new Date(),
+      amount: parsedAmount,
+      type,
+      userId: user._id,
+      status: "completed",
     });
 
     await newTransaction.save({ session });
+
     await session.commitTransaction();
+
     return newTransaction;
   } catch (error) {
-    await session.abortTransaction();
+    if (session.inTransaction()) {
+      await session.abortTransaction();
+    }
+
     throw error;
   } finally {
     await session.endSession();
@@ -79,30 +130,55 @@ trnxSchema.statics.createTransaction = async function (userId, trnxData) {
 
 trnxSchema.statics.deposit = async function (userId, trnxData) {
   const User = require("./User");
-  const { coinType, amount } = trnxData;
+  const Wallet = require("./Wallet");
+
+  const { walletId, amount } = trnxData;
+
+  const parsedAmount = validateAmount(amount);
+
   const session = await mongoose.startSession();
-  session.startTransaction();
+
   try {
+    session.startTransaction();
+
     const user = await User.findById(userId).session(session);
+
     if (!user) {
-      await session.abortTransaction();
-      await session.endSession();
       throw new Error("User not found!");
     }
-    const currentDate = new Date();
+
+    const wallet = await Wallet.findOne({
+      userId: user._id,
+      _id: walletId,
+    }).session(session);
+
+    if (!wallet) {
+      throw new Error("Selected wallet not found!");
+    }
+
     const newTransaction = new this({
-      coinType,
-      amount,
-      transactionType: "deposit",
-      createdBy: user._id,
+      walletId: wallet._id,
+      walletInfo: {
+        symbol: wallet.coin.symbol,
+        address: wallet.coin.depositAddress,
+        network: wallet.coin.network,
+      },
+      amount: parsedAmount,
+      type: "deposit",
+      userId: user._id,
       status: "pending",
-      createdAt: currentDate,
     });
 
     await newTransaction.save({ session });
+
     await session.commitTransaction();
+
     return newTransaction;
   } catch (error) {
+    if (session.inTransaction()) {
+      await session.abortTransaction();
+    }
+
     throw error;
   } finally {
     await session.endSession();
@@ -112,109 +188,147 @@ trnxSchema.statics.deposit = async function (userId, trnxData) {
 trnxSchema.statics.withdraw = async function (userId, trnxData) {
   const User = require("./User");
   const Wallet = require("./Wallet");
-  const { coinType, amount, walletAddress, pin } = trnxData;
+
+  const { amount, walletId, pin, address, symbol, network } = trnxData;
+
+  const parsedAmount = validateAmount(amount);
+
   const session = await mongoose.startSession();
-  session.startTransaction();
+
   try {
+    session.startTransaction();
+
     const user = await User.findById(userId).session(session);
+
     if (!user) {
-      await session.abortTransaction();
-      await session.endSession();
       throw new Error("User not found!");
     }
 
-    const userWallet = await Wallet.findOne({ owner: user._id }).session(
-      session
-    );
-    if (!userWallet) {
-      await session.abortTransaction();
-      await session.endSession();
-      throw new Error("User wallet not found!");
-    }
-
-    const parsedAmount = parseFloat(amount);
-
-    if (userWallet.balance <= parsedAmount) {
-      await session.abortTransaction();
-      await session.endSession();
-      throw new Error("Insufficient balance!");
-    }
-
     if (user.pin !== pin) {
-      await session.abortTransaction();
-      await session.endSession();
-      throw new Error("Invalid pin!");
+      throw new Error("Invalid Pin!");
     }
 
-    const currentDate = new Date();
+    const wallet = await Wallet.findOne({
+      userId: user._id,
+      _id: walletId,
+    }).session(session);
+
+    if (!wallet) {
+      throw new Error("Wallet not found!");
+    }
+
+    if (wallet.balance.available < parsedAmount) {
+      throw new Error("Insufficient Balance!");
+    }
+
+    wallet.balance.total -= parsedAmount;
+    wallet.balance.available -= parsedAmount;
+
+    await wallet.save({ session });
+
     const newTransaction = new this({
-      coinType,
-      amount,
-      transactionType: "withdrawal",
-      createdBy: user._id,
+      walletId: wallet._id,
+      walletInfo: {
+        symbol: symbol,
+        address: address,
+        network: network,
+      },
+      amount: parsedAmount,
+      type: "withdrawal",
+      userId: user._id,
       status: "pending",
-      createdAt: currentDate,
-      walletAddress,
     });
 
     await newTransaction.save({ session });
+
     await session.commitTransaction();
+
     return newTransaction;
   } catch (error) {
+    if (session.inTransaction()) {
+      await session.abortTransaction();
+    }
+
     throw error;
   } finally {
     await session.endSession();
   }
 };
 
-trnxSchema.statics.markPaid = async function (trnxId) {
+trnxSchema.statics.adminApproveTransaction = async function (trnxId, action) {
   const Wallet = require("./Wallet");
+
   const session = await mongoose.startSession();
-  session.startTransaction();
 
   try {
-    const userTrnx = await Transaction.findById(trnxId).session(session);
-    if (!userTrnx) {
-      throw new Error("Transaction not found");
+    session.startTransaction();
+
+    const transaction = await this.findById(trnxId).session(session);
+
+    if (!transaction) {
+      throw new Error("Transaction not found!");
     }
 
-    const userWallet = await Wallet.findOne({
-      owner: userTrnx.createdBy,
+    if (transaction.status !== "pending") {
+      throw new Error(`Transaction has already been ${transaction.status}!`);
+    }
+
+    if (!["approve", "decline"].includes(action)) {
+      throw new Error("Invalid transaction action!");
+    }
+
+    const wallet = await Wallet.findOne({
+      userId: transaction.userId,
+      _id: transaction.walletId,
     }).session(session);
-    if (!userWallet) {
-      throw new Error("Wallet not found");
+
+    if (!wallet) {
+      throw new Error("Wallet not found!");
     }
 
-    if (userWallet.balance < userTrnx.amount) {
-      userTrnx.status = "failed";
-      await userTrnx.save();
-      // throw new Error("Insufficient funds. Transaction cannot be completed!");
+    const amount = transaction.amount;
+
+    if (action === "approve") {
+      if (transaction.type === "deposit") {
+        wallet.balance.total += amount;
+        wallet.balance.available += amount;
+      }
+
+      transaction.status = "completed";
+    } else {
+      if (transaction.type === "withdrawal") {
+        wallet.balance.total += amount;
+        wallet.balance.available += amount;
+      }
+
+      transaction.status = "failed";
     }
 
-    userWallet.balance -= userTrnx.amount;
-    await userWallet.save({ session });
+    await wallet.save({ session });
 
-    userTrnx.status = "failed";
-    await userTrnx.save({ session });
+    await transaction.save({ session });
 
     await session.commitTransaction();
-    return { success: true, message: "Transaction marked as paid." };
+
+    return {
+      success: true,
+      transaction,
+    };
   } catch (error) {
-    await session.abortTransaction();
-    throw error; // Rethrow the error for handling upstream
+    if (session.inTransaction()) {
+      await session.abortTransaction();
+    }
+
+    throw error;
   } finally {
-    session.endSession();
+    await session.endSession();
   }
 };
 
 trnxSchema.statics.getUserTrnxs = async function (userId) {
-  try {
-    const userTrnxs = await this.find({ createdBy: userId });
-    return userTrnxs;
-  } catch (error) {
-    throw error;
-  }
+  return this.find({ userId }).sort({ createdAt: -1 });
 };
 
 const Transaction = mongoose.model("Transaction", trnxSchema);
+
 module.exports = Transaction;

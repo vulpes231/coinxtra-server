@@ -15,24 +15,18 @@ const getUser = async (req, res) => {
 
 const updateUser = async (req, res) => {
   const userId = req.userId;
-  const {
-    username,
-    email,
-    phone,
-    bindAddress,
-    homeAddress,
-    isSuspended,
-    withdrawalFee,
-  } = req.body;
+  const { username, email, phone, street, state, city, zip, country } =
+    req.body;
   try {
     const userData = {
       username,
       email,
       phone,
-      bindAddress,
-      homeAddress,
-      isSuspended,
-      withdrawalFee,
+      street,
+      state,
+      city,
+      zip,
+      country,
     };
     await User.editUserInfo(userId, userData);
     res.status(200).json({ message: "Profile updated successfully" });
@@ -51,6 +45,21 @@ const updatePassword = async (req, res) => {
     const passData = { password, newPassword };
     await User.changePassword(userId, passData);
     res.status(200).json({ message: "Password updated successfully" });
+  } catch (error) {
+    console.log(error);
+    res
+      .status(500)
+      .json({ message: "An error occured while updating password. Try again" });
+  }
+};
+
+const updatePin = async (req, res) => {
+  const userId = req.userId;
+  const { pin } = req.body;
+  try {
+    const userData = { userId, pin };
+    await User.editPin(userData);
+    res.status(200).json({ message: "Pin updated successfully" });
   } catch (error) {
     console.log(error);
     res
@@ -78,4 +87,4 @@ const logoutUser = async (req, res) => {
   }
 };
 
-module.exports = { updateUser, getUser, updatePassword, logoutUser };
+module.exports = { updateUser, getUser, updatePassword, logoutUser, updatePin };
